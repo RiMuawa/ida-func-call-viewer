@@ -48,6 +48,39 @@ class CallChooser(ida_kernwin.Choose):
         ida_kernwin.Choose.__init__(self, title, columns, flags=ida_kernwin.Choose.CH_MULTI)
         self.icon = 32
         self.items = self._make_items()
+        # 当 chooser 创建时，设置全局变量
+        global ACTIVE_CALL_CHOOSER
+        ACTIVE_CALL_CHOOSER = self
+        
+        # 为这个 chooser 注册快捷键
+        self.register_actions()
+
+    def register_actions(self):
+        """为当前 chooser 注册导出操作"""
+        # 检查操作是否已存在（IDA 9.0 使用 ida_kernwin.action_exists）
+        try:
+            if hasattr(ida_kernwin, 'action_exists'):
+                if ida_kernwin.action_exists(EXPORT_ACTION_NAME):
+                    return
+            elif hasattr(idaapi, 'action_exists'):
+                if idaapi.action_exists(EXPORT_ACTION_NAME):
+                    return
+        except:
+            pass
+        
+        # 如果操作不存在，注册它
+        try:
+            export_action_desc = idaapi.action_desc_t(
+                EXPORT_ACTION_NAME,
+                EXPORT_COMMAND_CAPTION,
+                ExportCallsHandler(),
+                EXPORT_HOTKEY,
+                "Export the current call list to CSV",
+                0
+            )
+            idaapi.register_action(export_action_desc)
+        except Exception as e:
+            ida_kernwin.msg(f"[!] Failed to register export action: {e}\n")
 
     def _make_items(self):
         result = []
@@ -72,7 +105,15 @@ class CallChooser(ida_kernwin.Choose):
     def OnPopup(self, widget, popup_handle):
         global ACTIVE_CALL_CHOOSER
         ACTIVE_CALL_CHOOSER = self
-        idaapi.attach_action_to_popup(widget, popup_handle, EXPORT_ACTION_NAME, None)
+        
+        # 确保导出操作已注册
+        self.register_actions()
+        
+        # 添加到右键菜单
+        try:
+            idaapi.attach_action_to_popup(widget, popup_handle, EXPORT_ACTION_NAME, None)
+        except Exception as e:
+            ida_kernwin.msg(f"[!] Failed to attach export action to popup: {e}\n")
 
     def OnSelectLine(self, n):
         global ACTIVE_CALL_CHOOSER
@@ -86,6 +127,13 @@ class CallChooser(ida_kernwin.Choose):
             ea = int(self.items[n][1], 16)
             idaapi.jumpto(ea)
         return (ida_kernwin.Choose.NOTHING_CHANGED, )
+
+    def OnClose(self):
+        # 当 chooser 关闭时，清除全局变量
+        global ACTIVE_CALL_CHOOSER
+        if ACTIVE_CALL_CHOOSER == self:
+            ACTIVE_CALL_CHOOSER = None
+        return 1
 
     def get_export_rows(self):
         selected_rows = [
@@ -407,6 +455,7 @@ class ExportCallsHandler(idaapi.action_handler_t):
         return 1
 
     def update(self, ctx):
+        # 只要存在 active chooser 就启用
         if ACTIVE_CALL_CHOOSER is not None:
             return idaapi.AST_ENABLE_FOR_WIDGET
         return idaapi.AST_DISABLE_FOR_WIDGET
@@ -422,16 +471,18 @@ class CallViewerPlugin(idaapi.plugin_t):
     ACTION_NAME = "callViewer:showcalls"
 
     def init(self):
+        # 注册 Show Call List 操作
         action_desc = idaapi.action_desc_t(
             self.ACTION_NAME,
             "Show Call List",
             ShowCallsHandler(),
-            None,
+            ACTION_HOTKEY,
             "List call sites for selected function",
             0
         )
         idaapi.register_action(action_desc)
 
+        # 注册 Export 操作（全局注册一次）
         export_action_desc = idaapi.action_desc_t(
             EXPORT_ACTION_NAME,
             EXPORT_COMMAND_CAPTION,
@@ -446,6 +497,10 @@ class CallViewerPlugin(idaapi.plugin_t):
         idaapi.attach_action_to_menu("IDA View/Context", self.ACTION_NAME, idaapi.SETMENU_APP)
         idaapi.attach_action_to_menu("Hex-Rays/Pseudocode/Context", self.ACTION_NAME, idaapi.SETMENU_APP)
         idaapi.attach_action_to_menu("Functions window/Context", self.ACTION_NAME, idaapi.SETMENU_APP)
+        
+        # 将导出功能添加到 Edit 菜单
+        idaapi.attach_action_to_menu("Edit/", EXPORT_ACTION_NAME, idaapi.SETMENU_APP)
+        
         return idaapi.PLUGIN_OK
 
     def run(self, arg):
@@ -467,6 +522,7 @@ class CallViewerPlugin(idaapi.plugin_t):
         idaapi.detach_action_from_menu("IDA View/Context", self.ACTION_NAME)
         idaapi.detach_action_from_menu("Hex-Rays/Pseudocode/Context", self.ACTION_NAME)
         idaapi.detach_action_from_menu("Functions window/Context", self.ACTION_NAME)
+        idaapi.detach_action_from_menu("Edit/", EXPORT_ACTION_NAME)
         idaapi.unregister_action(self.ACTION_NAME)
         idaapi.unregister_action(EXPORT_ACTION_NAME)
 
